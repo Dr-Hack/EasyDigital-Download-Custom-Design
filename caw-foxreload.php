@@ -1766,6 +1766,58 @@ function caw_fox_billing_html( $item ) {
 	return $html;
 }
 
+/**
+ * Issuer's fees and the services a card pays without the off-list fee, per issuer like the billing address:
+ * another issuer gets nothing rather than wrong fees. Source: marix.cash/en/tariffs (checked 2026-12-28).
+ * The FAQs of the card products list the same facts: change both. Filter: caw_fox_card_terms.
+ */
+function caw_fox_card_terms( $item_id ) {
+	$provider = (string) caw_fox_meta( $item_id, '_caw_fox_card_provider' );
+	$provider = '' === $provider ? 'spendge' : $provider;
+	$known    = array(
+		'spendge' => array(
+			'monthly'  => '$2.00',
+			'off_list' => '$10.00',
+			'fees'     => array(
+				array( __( 'Monthly maintenance', 'mayosis' ), '$2.00' ),
+				array( __( 'Payment to a service not on the list', 'mayosis' ), '$10.00' ),
+				array( __( 'Payment in a currency other than USD', 'mayosis' ), '$1.00' ),
+				array( __( 'Declined payment', 'mayosis' ), '$1.00' ),
+				array( __( 'Payment declined by the bank', 'mayosis' ), '$2.00' ),
+				array( __( 'Payment blocked', 'mayosis' ), '$1.00' ),
+				array( __( 'Payment reversed afterwards', 'mayosis' ), '$1.00' ),
+				array( __( 'Refund from a shop', 'mayosis' ), '$5.00' ),
+			),
+			'services' => array( '1Password', 'Apple', 'BlueDot', 'Captions', 'Character.AI', 'ChatGPT / OpenAI', 'Claude / Anthropic', 'Clipdrop', 'Cloudflare', 'Coff.ee', 'Cursor', 'D-ID', 'DeepSeek', 'Discord', 'Dzine', 'eBay', 'ElevenLabs', 'fal.ai', 'Fireflies.ai', 'Flair AI', 'FLORA', 'Gamma', 'Genspark', 'GitHub', 'Google', 'Grok / xAI', 'Hedra', 'Helpcode', 'HeyBoss', 'Higgsfield', 'HoYoverse', 'Ideogram', 'JetBrains', 'Kimi / Moonshot AI', 'Kling AI', 'Krea', 'Lovable', 'Lovart', 'Magnific', 'Meta', 'Meta Quest', 'Microsoft', 'Midjourney', 'Modal', 'netcup', 'OpenRouter', 'Otter.ai', 'Perplexity', 'pixiv', 'PlayStation', 'Qoder', 'Railway', 'Suno', 'Tebex', 'X', 'Xeovo', 'YourSkins', 'Z.ai' ),
+		),
+	);
+	$known['mock'] = $known['spendge']; // dev test cards
+	return apply_filters( 'caw_fox_card_terms', isset( $known[ $provider ] ) ? $known[ $provider ] : array(), $provider, $item_id );
+}
+
+/** Receipt only: where the card works without the off-list fee, and what the issuer charges. */
+function caw_fox_terms_html( $item ) {
+	$t = caw_fox_card_terms( $item->id );
+	if ( ! $t ) {
+		return '';
+	}
+	$html = '<details class="caw-fox-bill caw-fox-uses" open data-caw-collapse><summary>' . esc_html__( 'Where you can use this card', 'mayosis' ) . '</summary><div class="caw-fox-bill-body">'
+		/* translators: %s: fee, e.g. $10.00 */
+		. '<p class="caw-fox-bill-note">' . esc_html( sprintf( __( 'The card is loaded for the plan you bought it for. You can also pay these services with it, without the %s fee charged for services not on this list.', 'mayosis' ), $t['off_list'] ) ) . '</p><ul>';
+	foreach ( $t['services'] as $s ) {
+		$html .= '<li>' . esc_html( $s ) . '</li>';
+	}
+	$html .= '</ul><p class="caw-fox-terms-warn">' . esc_html__( 'Never pay in Ukrainian hryvnia (UAH). One payment in UAH closes the card.', 'mayosis' ) . '</p></div></details>';
+
+	$html .= '<details class="caw-fox-bill caw-fox-fees" open data-caw-collapse><summary>' . esc_html__( 'Card fees', 'mayosis' ) . '</summary><div class="caw-fox-bill-body">'
+		. '<p class="caw-fox-bill-note">' . esc_html__( 'The card issuer takes these from your card balance when they apply.', 'mayosis' ) . '</p><dl>';
+	foreach ( $t['fees'] as $f ) {
+		$html .= '<div><dt>' . esc_html( $f[0] ) . '</dt><dd>' . esc_html( $f[1] ) . '</dd></div>';
+	}
+	/* translators: %s: monthly fee, e.g. $2.00 */
+	return $html . '</dl><p class="caw-fox-terms-warn">' . esc_html( sprintf( __( 'To keep the card, leave at least %s on it for the monthly fee. If the balance can\'t cover a fee, the issuer closes the card for good and any money left on it is lost.', 'mayosis' ), $t['monthly'] ) ) . '</p></div></details>';
+}
+
 function caw_fox_card_html( $item, $for_email ) {
 	$last4 = (string) caw_fox_meta( $item->id, '_caw_fox_card_last4' );
 	$topup = ! caw_fox_meta( $item->id, '_caw_fox_card' );
@@ -1814,6 +1866,7 @@ function caw_fox_card_html( $item, $for_email ) {
 	$html .= '<h4 class="caw-fox-label caw-fox-sec-code">' . esc_html__( 'Bank verification code', 'mayosis' ) . '</h4><div class="caw-fox-3ds-body"><p class="caw-fox-wait"><span class="caw-fox-spinner" aria-hidden="true"></span>' . esc_html__( 'Loading…', 'mayosis' ) . '</p></div>';
 	$html .= '<div class="caw-fox-codebar"><span class="caw-fox-codestate">' . esc_html__( 'Checking for new codes every 5 seconds', 'mayosis' ) . '</span><button type="button" class="caw-fox-resume">' . esc_html__( 'Check for a new code', 'mayosis' ) . '</button></div>';
 	$html .= caw_fox_billing_html( $item ); // closed until asked for; not a menu target
+	$html .= caw_fox_terms_html( $item );
 	$html .= '<details class="caw-fox-ledger" open data-caw-collapse><summary>' . esc_html__( 'Balance and activity', 'mayosis' ) . '</summary><div class="caw-fox-ledger-body"><p class="caw-fox-wait">' . esc_html__( 'Loading…', 'mayosis' ) . '</p></div></details>';
 	return $html . '</div>';
 }

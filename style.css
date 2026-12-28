@@ -2739,6 +2739,14 @@ body.sp-night-mode-on .caw-fox-bill-copy.is-failed,
 body.sp-night-mode-on .caw-fox-bill-copy.is-failed *,
 body.sp-night-mode-on .caw-fox-bill-all.is-failed,
 body.sp-night-mode-on .caw-fox-bill-all.is-failed * { color: #fff !important; }
+/* Where the card works + issuer fees (caw_fox_terms_html): same boxes as the billing address */
+.caw-fox-uses ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; padding: 0; list-style: none; }
+.caw-fox-uses li { margin: 0; padding: 4px 10px; border: 1px solid var(--caw-fox-line); border-radius: 8px; background: var(--caw-fox-code); font-size: 13px; line-height: 1.4; }
+.caw-fox-fees dl > div { grid-template-columns: minmax(0, 1fr) auto; padding: 8px 0; }
+.caw-fox-fees dt { font-size: 14px; font-weight: 400; line-height: 1.4; letter-spacing: 0; text-transform: none; color: inherit; }
+.caw-fox-fees dd { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+body.sp-night-mode-on .caw-fox-fees dt { color: inherit !important; }
+.caw-fox-terms-warn { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgba(192, 57, 43, .12); font-size: 14px; line-height: 1.5; }
 @media (max-width: 380px) {
     .caw-fox-vcard-face { padding-left: 14px; padding-right: 10px; }
     .caw-fox-vcard-logo { width: 92px; }
