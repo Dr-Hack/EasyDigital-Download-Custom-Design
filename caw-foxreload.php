@@ -54,7 +54,9 @@ function caw_fox_api( $method, $path, $body = null, $timeout = 25 ) {
 	$args = array(
 		'method'  => $method,
 		'timeout' => $timeout,
+		'httpversion' => '1.1', // WordPress's default 1.0 can't reuse a connection
 		'headers' => array(
+			'Connection'   => 'keep-alive',
 			'X-API-Key'    => CAW_FOXRELOAD_API_KEY,
 			'X-Language'   => 'en',
 			'X-Currency'   => 'usd',
@@ -66,9 +68,22 @@ function caw_fox_api( $method, $path, $body = null, $timeout = 25 ) {
 		$args['body'] = wp_json_encode( $body );
 	}
 	$start = microtime( true );
-	$r     = wp_remote_request( 'https://public-api.foxreload.com' . $path, $args );
+	// Foxreload's side drops some new connections from our server (2 of 5 on 2026-12-30). A dropped connect
+	// never carried the request, so trying again is safe for orders too. Once all tries failed, later calls
+	// in the same page load or cron run get one try, so they don't add up.
+	static $given_up = false;
+	$tries = 0;
+	do {
+		$tries++;
+		$r       = wp_remote_request( 'https://public-api.foxreload.com' . $path, $args );
+		$dropped = is_wp_error( $r ) && caw_fox_never_connected( $r->get_error_message() );
+	} while ( $dropped && $tries < ( $given_up ? 1 : 4 ) );
+	$given_up = $dropped;
+	if ( $tries > 1 && ! $dropped ) {
+		caw_fox_log_failure( $method, $path, 'Connection dropped, worked on try ' . $tries, microtime( true ) - $start );
+	}
 	if ( is_wp_error( $r ) ) {
-		$error = 'NETWORK: ' . $r->get_error_message();
+		$error = 'NETWORK: ' . preg_replace( '/after \d+ (ms|milliseconds)/', 'after 3 seconds', $r->get_error_message() ) . ( $tries > 1 ? ' (' . $tries . ' tries)' : '' );
 		caw_fox_log_failure( $method, $path, $error, microtime( true ) - $start );
 		return array( 'code' => 0, 'data' => null, 'error' => $error );
 	}
@@ -80,6 +95,65 @@ function caw_fox_api( $method, $path, $body = null, $timeout = 25 ) {
 		caw_fox_log_failure( $method, $path, 'HTTP ' . $code . ' ' . $error, microtime( true ) - $start );
 	}
 	return array( 'code' => $code, 'data' => $data, 'error' => $error );
+}
+
+/** True when a request failed before it was connected (so before anything was sent). "Operation timed out" is not that. */
+function caw_fox_never_connected( $message ) {
+	return (bool) preg_match( '/connection time(d )?out|resolving timed out|could not resolve|failed to connect|couldn.t connect/i', $message );
+}
+
+// Normal connects take well under a second: give up after 3s and try again instead of WordPress's 10s.
+// The shared pool lets all calls of one page load or cron run reuse one connection (a sync makes dozens).
+add_action( 'http_api_curl', function ( $handle, $args, $url ) {
+	if ( 0 === strpos( $url, 'https://public-api.foxreload.com/' ) ) {
+		static $pool = null;
+		// phpcs:disable WordPress.WP.AlternativeFunctions
+		if ( null === $pool && defined( 'CURL_LOCK_DATA_CONNECT' ) ) {
+			$pool = curl_share_init();
+			curl_share_setopt( $pool, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT );
+		}
+		if ( $pool ) {
+			curl_setopt( $handle, CURLOPT_SHARE, $pool );
+		}
+		curl_setopt( $handle, CURLOPT_CONNECTTIMEOUT_MS, 3000 );
+		// phpcs:enable
+	}
+}, 10, 3 );
+
+/**
+ * Tools → Foxreload → Test connection: plain connects (no key, no data) to Foxreload and to two other
+ * servers, to show whose side a drop is on. Text the owner can send to the host or to Foxreload.
+ */
+function caw_fox_connection_test() {
+	$out = array( 'Connection test, ' . wp_date( 'j M Y, H:i:s T' ) );
+	foreach ( array(
+		array( 'Foxreload (public-api.foxreload.com)', 'https://public-api.foxreload.com/api/banking-cards/', 8 ),
+		array( 'Another server in Russia (ya.ru)', 'https://ya.ru/robots.txt', 3 ),
+		array( 'General internet (www.cloudflare.com)', 'https://www.cloudflare.com/cdn-cgi/trace', 3 ),
+	) as $t ) {
+		$ok    = 0;
+		$lines = array();
+		for ( $i = 1; $i <= $t[2]; $i++ ) {
+			$ch = curl_init( $t[1] ); // phpcs:disable WordPress.WP.AlternativeFunctions
+			curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT_MS => 3000, CURLOPT_TIMEOUT => 6, CURLOPT_FRESH_CONNECT => true, CURLOPT_FORBID_REUSE => true, CURLOPT_CAINFO => ABSPATH . WPINC . '/certificates/ca-bundle.crt' ) );
+			$body = curl_exec( $ch );
+			$n    = curl_getinfo( $ch );
+			$tls  = (float) curl_getinfo( $ch, CURLINFO_APPCONNECT_TIME );
+			$err  = curl_error( $ch );
+			curl_close( $ch ); // phpcs:enable
+			$ok     += $err ? 0 : 1;
+			$stage   = ! $n['namelookup_time'] ? 'DNS lookup' : ( ! $n['connect_time'] ? 'TCP connect' : ( ! $tls ? 'TLS handshake' : 'waiting for the answer' ) );
+			$lines[] = sprintf( '  %d. %s', $i, $err ? 'FAILED at ' . $stage . ': ' . $err : sprintf( 'ok, connected in %.2fs, answered in %.2fs', $tls, $n['total_time'] ) );
+			if ( ! $err && preg_match( '/^ip=(\S+)$/m', (string) $body, $m ) ) {
+				$ip = $m[1]; // that page answers with the caller's address
+			}
+		}
+		$out[] = '';
+		$out[] = $t[0] . ( $n['primary_ip'] ? ' [' . $n['primary_ip'] . ']' : '' ) . ': ' . $ok . ' of ' . $t[2] . ' worked';
+		$out   = array_merge( $out, $lines );
+	}
+	array_splice( $out, 1, 0, 'Our server\'s outgoing IP: ' . ( isset( $ip ) ? $ip : 'unknown' ) );
+	return implode( "\n", $out );
 }
 
 /**
@@ -1487,13 +1561,14 @@ function caw_fox_receipt_box( $order_id ) {
 					return;
 				}
 				if (document.hidden) { timer = setTimeout(poll, 5000); return; }
-				var full = n++ % 6 === 0; // balance + activity every 30s
+				var full = n++ % 12 === 0; // balance + activity every minute
 				busy = true;
 				fetch(url + '&op=live' + (full ? '&full=1' : ''), { credentials: 'same-origin', cache: 'no-store' })
 					.then(function (r) { return r.json(); })
 					.then(function (j) {
 						if (j && j.success) {
-							renderCodes(j.data.codes);
+							if (!j.data.down) renderCodes(j.data.codes);
+							state.textContent = j.data.down ? '<?php echo esc_js( __( 'Can\'t check for codes right now. Trying again…', 'mayosis' ) ); ?>' : '<?php echo esc_js( __( 'Checking for new codes every 5 seconds', 'mayosis' ) ); ?>';
 							if (j.data.ledger) renderLedger(j.data.ledger);
 						}
 					})
@@ -1985,8 +2060,8 @@ add_action( 'wp_ajax_caw_fox_card', function () {
 
 	if ( isset( $_GET['op'] ) && 'creds' === $_GET['op'] ) { // phpcs:ignore WordPress.Security.NonceVerification
 		$r = caw_fox_api( 'GET', $base . '/credentials', null, 10 ); // live from the issuer, never stored
-		if ( $r['error'] && caw_fox_is_transient( $r ) ) {
-			$r = caw_fox_api( 'GET', $base . '/credentials', null, 10 ); // one more go; both fit in the browser's 30s
+		if ( 429 === $r['code'] || $r['code'] >= 500 ) {
+			$r = caw_fox_api( 'GET', $base . '/credentials', null, 10 ); // one more go (dropped connects were retried already)
 		}
 		if ( $r['error'] ) {
 			wp_send_json_error( esc_html__( 'The card issuer is not answering right now. Please try again in a minute.', 'mayosis' ), 503 );
@@ -2022,7 +2097,10 @@ add_action( 'wp_ajax_caw_fox_card', function () {
 				);
 			}
 		}
-		if ( $full ) {
+		$out['down'] = (bool) $codes['error']; // a failed check must not look like "no code yet"
+		if ( $full && $out['down'] ) {
+			$out['ledger'] = array( 'balance' => null, 'tx' => null ); // no connection: don't try twice more
+		} elseif ( $full ) {
 			$bal    = caw_fox_api( 'GET', $base . '/balance', null, 10 );
 			$tx     = caw_fox_api( 'GET', $base . '/transactions/?limit=10', null, 10 );
 			$labels = array(
@@ -2287,6 +2365,8 @@ add_action( 'admin_post_caw_fox_tools', function () {
 	if ( 'sync' === $do ) {
 		caw_fox_sync_all();
 		$msg = 'Synced.';
+	} elseif ( 'test' === $do ) {
+		set_transient( 'caw_fox_test_' . get_current_user_id(), caw_fox_connection_test(), 300 );
 	} elseif ( 'webhook' === $do ) {
 		$res = caw_fox_api( 'POST', '/api/webhooks/', array( 'name' => 'Crypto Awaz', 'url' => rest_url( 'caw/v1/foxreload' ), 'events' => array( 'order.completed' ) ) );
 		if ( $res['error'] ) {
@@ -2315,6 +2395,11 @@ function caw_fox_render_tools_page() {
 	}
 	if ( $secret ) {
 		echo '<div class="notice notice-warning"><p><code>define( \'CAW_FOXRELOAD_WEBHOOK_SECRET\', \'' . esc_html( $secret ) . '\' );</code></p></div>';
+	}
+	$test = get_transient( 'caw_fox_test_' . $uid );
+	if ( $test ) {
+		delete_transient( 'caw_fox_test_' . $uid );
+		echo '<h2>Connection test</h2><pre style="max-width:1000px;padding:12px;background:#fff;border:1px solid #c3c4c7;overflow:auto">' . esc_html( $test ) . '</pre>';
 	}
 	if ( ! caw_fox_enabled() ) {
 		echo '<p>Add <code>CAW_FOXRELOAD_API_KEY</code> to wp-config.php.</p></div>';
@@ -2370,6 +2455,7 @@ function caw_fox_render_tools_page() {
 	wp_nonce_field( 'caw_fox_tools' );
 	echo '<input type="hidden" name="action" value="caw_fox_tools">';
 	echo '<button class="button button-primary" name="do" value="sync">Sync stock &amp; prices now</button> ';
+	echo '<button class="button" name="do" value="test">Test connection</button> <small>(up to a minute)</small> ';
 	echo '<button class="button" name="do" value="webhook" onclick="return confirm(\'Register ' . esc_js( rest_url( 'caw/v1/foxreload' ) ) . ' with Foxreload?\')">Register webhook</button>';
 	echo '</form></div>';
 }
