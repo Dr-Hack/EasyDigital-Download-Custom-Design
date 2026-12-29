@@ -405,9 +405,14 @@ body.sp-night-mode-on .caw-trust-item {
 }
 
 /* Delete icon: SVG background uses currentColor which defaults to black in bg images.
-   Invert makes it white on the dark card background. */
+   Invert makes it white on the dark card background.
+   EDD 3.7.4 draws it as a mask in the text colour instead, so the text colour is
+   pinned to black first: the invert then gives white on old and new EDD alike. */
 body.sp-night-mode-on .edd-blocks-cart__action-remove,
-body.sp-night-mode-on .edd_discount_remove {
+body.sp-night-mode-on .edd-blocks-cart__action-remove:hover,
+body.sp-night-mode-on .edd_discount_remove,
+body.sp-night-mode-on .edd_discount_remove:hover {
+    color: #000000 !important;
     filter: invert(1);
     opacity: 0.65;
 }
