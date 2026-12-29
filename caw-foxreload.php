@@ -47,13 +47,13 @@ function caw_fox_min_margin() {
 /**
  * One API call. Returns [ 'code' => HTTP status (0 = network), 'data' => decoded JSON, 'error' => Foxreload error code or '' ].
  */
-function caw_fox_api( $method, $path, $body = null ) {
+function caw_fox_api( $method, $path, $body = null, $timeout = 25 ) {
 	if ( ! caw_fox_enabled() ) {
 		return array( 'code' => 0, 'data' => null, 'error' => 'NOT_CONFIGURED' );
 	}
 	$args = array(
 		'method'  => $method,
-		'timeout' => 25,
+		'timeout' => $timeout,
 		'headers' => array(
 			'X-API-Key'    => CAW_FOXRELOAD_API_KEY,
 			'X-Language'   => 'en',
@@ -65,17 +65,43 @@ function caw_fox_api( $method, $path, $body = null ) {
 	if ( null !== $body ) {
 		$args['body'] = wp_json_encode( $body );
 	}
-	$r = wp_remote_request( 'https://public-api.foxreload.com' . $path, $args );
+	$start = microtime( true );
+	$r     = wp_remote_request( 'https://public-api.foxreload.com' . $path, $args );
 	if ( is_wp_error( $r ) ) {
-		return array( 'code' => 0, 'data' => null, 'error' => 'NETWORK: ' . $r->get_error_message() );
+		$error = 'NETWORK: ' . $r->get_error_message();
+		caw_fox_log_failure( $method, $path, $error, microtime( true ) - $start );
+		return array( 'code' => 0, 'data' => null, 'error' => $error );
 	}
 	$code  = (int) wp_remote_retrieve_response_code( $r );
 	$data  = json_decode( wp_remote_retrieve_body( $r ), true );
 	$error = '';
 	if ( $code >= 400 ) {
 		$error = ( is_array( $data ) && ! empty( $data['code'] ) && is_string( $data['code'] ) ) ? $data['code'] : 'HTTP_' . $code;
+		caw_fox_log_failure( $method, $path, 'HTTP ' . $code . ' ' . $error, microtime( true ) - $start );
 	}
 	return array( 'code' => $code, 'data' => $data, 'error' => $error );
+}
+
+/**
+ * Remember the last 30 failed Foxreload calls for the Foxreload admin page. No request or response body is
+ * kept (they can hold card numbers and codes); repeats of the same failure only raise its count.
+ */
+function caw_fox_log_failure( $method, $path, $error, $secs ) {
+	$what = $method . ' ' . preg_replace( '/([0-9a-f]{8})-[0-9a-f-]{27}/i', '$1…', strtok( $path, '?' ) );
+	$log  = array_values( array_filter( (array) get_option( 'caw_fox_failures', array() ), 'is_array' ) );
+	foreach ( $log as $i => $f ) {
+		if ( $f['what'] === $what && $f['error'] === $error && time() - $f['last'] < HOUR_IN_SECONDS ) {
+			$f['last'] = time();
+			$f['secs'] = $secs;
+			$f['n']++;
+			unset( $log[ $i ] );
+			array_unshift( $log, $f );
+			update_option( 'caw_fox_failures', array_values( $log ), false );
+			return;
+		}
+	}
+	array_unshift( $log, array( 'what' => $what, 'error' => $error, 'secs' => $secs, 'last' => time(), 'n' => 1 ) );
+	update_option( 'caw_fox_failures', array_slice( $log, 0, 30 ), false );
 }
 
 /** Transient failures worth retrying later rather than failing the item. */
@@ -1376,10 +1402,10 @@ function caw_fox_receipt_box( $order_id ) {
 			function show() {
 				reveal.disabled = true; say('');
 				label.textContent = '<?php echo esc_js( __( 'Loading…', 'mayosis' ) ); ?>';
-				// Give up after 20s so a stalled request ends in "Try again", never a dead button.
-				var ctl = window.AbortController ? new AbortController() : null, guard = setTimeout(function () { if (ctl) ctl.abort(); }, 20000);
+				// Give up after 30s so a stalled request ends in "Try again", never a dead button.
+				var ctl = window.AbortController ? new AbortController() : null, guard = setTimeout(function () { if (ctl) ctl.abort(); }, 30000), status = 0;
 				fetch(url + '&op=creds', { credentials: 'same-origin', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
-					.then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j }; }); })
+					.then(function (r) { status = r.status; return r.json().then(function (j) { return { status: r.status, j: j }; }); })
 					.then(function (x) {
 						clearTimeout(guard);
 						reveal.disabled = false;
@@ -1399,11 +1425,15 @@ function caw_fox_receipt_box( $order_id ) {
 						label.textContent = reveal.getAttribute('data-hide');
 						hideTimer = setTimeout(hide, 60000);
 					})
-					.catch(function () {
+					.catch(function (e) {
 						clearTimeout(guard);
 						reveal.disabled = false;
 						label.textContent = reveal.getAttribute('data-show');
-						say('<?php echo esc_js( __( 'Could not reach the server. Check your connection.', 'mayosis' ) ); ?> <button type="button" class="caw-fox-retry"><?php echo esc_js( __( 'Try again', 'mayosis' ) ); ?></button>');
+						// Say which side failed: too slow, an answer that isn't ours (firewall / error page), or no connection.
+						var why = e && e.name === 'AbortError' ? '<?php echo esc_js( __( 'This is taking too long. Please try again in a minute.', 'mayosis' ) ); ?>'
+							: status ? '<?php echo esc_js( __( 'Our server gave an unexpected answer. Please refresh the page and try again.', 'mayosis' ) ); ?> (' + status + ')'
+							: '<?php echo esc_js( __( 'Could not reach the server. Check your connection.', 'mayosis' ) ); ?>';
+						say(why + ' <button type="button" class="caw-fox-retry"><?php echo esc_js( __( 'Try again', 'mayosis' ) ); ?></button>');
 					});
 			}
 			reveal.addEventListener('click', function () { if (panel.classList.contains('is-open')) hide(); else show(); });
@@ -1437,11 +1467,16 @@ function caw_fox_receipt_box( $order_id ) {
 				});
 			}
 			function renderLedger(d) {
+				if (d.balance !== null) bal.textContent = d.balance;
+				else if (bal.textContent === '…') bal.textContent = '—';
+				if (d.tx === null) { // not readable now: keep a list already shown, else say so
+					if (!ledger.querySelector('.caw-fox-tx')) ledger.innerHTML = '<p class="caw-fox-muted"><?php echo esc_js( __( 'Card activity can\'t be loaded right now. We keep trying while this page is open.', 'mayosis' ) ); ?></p>';
+					return;
+				}
 				var rows = d.tx.map(function (t) {
 					return '<li class="is-' + esc(t.status) + '"><span class="caw-fox-tx-m">' + esc(t.merchant) + '</span><strong>' + esc(t.amount) + '</strong>'
 						+ '<small>' + esc(t.date) + ' · <span class="caw-fox-tx-s">' + esc(t.label) + '</span></small></li>';
 				}).join('');
-				bal.textContent = d.balance;
 				ledger.innerHTML = rows ? '<ul class="caw-fox-tx">' + rows + '</ul>' : '<p class="caw-fox-muted"><?php echo esc_js( __( 'No card activity yet.', 'mayosis' ) ); ?></p>';
 			}
 			// Bank codes live for minutes, so look every 5s — for 15 minutes, while the tab is visible.
@@ -1949,9 +1984,12 @@ add_action( 'wp_ajax_caw_fox_card', function () {
 	$base = '/api/banking-cards/' . $card;
 
 	if ( isset( $_GET['op'] ) && 'creds' === $_GET['op'] ) { // phpcs:ignore WordPress.Security.NonceVerification
-		$r = caw_fox_api( 'GET', $base . '/credentials' ); // live from the issuer, never stored
+		$r = caw_fox_api( 'GET', $base . '/credentials', null, 10 ); // live from the issuer, never stored
+		if ( $r['error'] && caw_fox_is_transient( $r ) ) {
+			$r = caw_fox_api( 'GET', $base . '/credentials', null, 10 ); // one more go; both fit in the browser's 30s
+		}
 		if ( $r['error'] ) {
-			wp_send_json_error( esc_html__( 'Card details are unavailable right now. Please try again in a minute.', 'mayosis' ), 503 );
+			wp_send_json_error( esc_html__( 'The card issuer is not answering right now. Please try again in a minute.', 'mayosis' ), 503 );
 		}
 		$c   = $r['data'];
 		$pan = preg_replace( '/\D/', '', (string) $c['pan'] );
@@ -1971,7 +2009,7 @@ add_action( 'wp_ajax_caw_fox_card', function () {
 	$out   = get_transient( $cache );
 	if ( false === $out ) {
 		$out   = array( 'codes' => array() );
-		$codes = caw_fox_api( 'GET', '/api/banking-cards/3ds-codes/?cardId=' . $card . ( caw_fox_is_mock() ? '&isMock=true' : '' ) );
+		$codes = caw_fox_api( 'GET', '/api/banking-cards/3ds-codes/?cardId=' . $card . ( caw_fox_is_mock() ? '&isMock=true' : '' ), null, 10 );
 		foreach ( $codes['error'] ? array() : (array) $codes['data'] as $c ) {
 			$exp = strtotime( (string) $c['expiresAt'] );
 			if ( $exp > time() ) {
@@ -1985,8 +2023,8 @@ add_action( 'wp_ajax_caw_fox_card', function () {
 			}
 		}
 		if ( $full ) {
-			$bal    = caw_fox_api( 'GET', $base . '/balance' );
-			$tx     = caw_fox_api( 'GET', $base . '/transactions/?limit=10' );
+			$bal    = caw_fox_api( 'GET', $base . '/balance', null, 10 );
+			$tx     = caw_fox_api( 'GET', $base . '/transactions/?limit=10', null, 10 );
 			$labels = array(
 				'pending'   => __( 'Pending', 'mayosis' ),
 				'completed' => __( 'Completed', 'mayosis' ),
@@ -2009,8 +2047,9 @@ add_action( 'wp_ajax_caw_fox_card', function () {
 				);
 			}
 			$out['ledger'] = array(
-				'balance' => $bal['error'] ? '—' : caw_fox_money( $bal['data']['available'], $bal['data']['currency'] ),
-				'tx'      => $list,
+				// null = could not be read: the page keeps what it has rather than claiming "no activity".
+				'balance' => $bal['error'] ? null : caw_fox_money( $bal['data']['available'], $bal['data']['currency'] ),
+				'tx'      => $tx['error'] ? null : $list,
 			);
 		}
 		set_transient( $cache, $out, 4 );
@@ -2308,6 +2347,18 @@ function caw_fox_render_tools_page() {
 	$bg .= '; next run ' . ( ! $next ? 'NOT SCHEDULED' : ( $next < time() - 5 * MINUTE_IN_SECONDS ? 'overdue by ' . human_time_diff( $next ) . ' (WP-cron not firing?)' : 'in ' . human_time_diff( $next ) ) );
 	echo '<tr><th>Background sync</th><td>' . esc_html( $bg ) . '</td></tr>';
 	echo '<tr><th>Webhook</th><td>' . ( defined( 'CAW_FOXRELOAD_WEBHOOK_SECRET' ) ? 'secret configured' : 'no secret in wp-config (polling only)' ) . '; registered: ' . esc_html( (string) count( (array) ( isset( $hooks['data']['items'] ) ? $hooks['data']['items'] : $hooks['data'] ) ) ) . '</td></tr></table>';
+	$fails = array_filter( (array) get_option( 'caw_fox_failures', array() ), 'is_array' );
+	echo '<h2>Recent Foxreload failures</h2>';
+	if ( ! $fails ) {
+		echo '<p>None recorded.</p>';
+	} else {
+		echo '<p>"NETWORK" or "timed out" = our server got no answer in time. "HTTP 5xx" = a fault at Foxreload. "HTTP 401 / 403" = API key. "HTTP 429" = too many requests.</p>';
+		echo '<table class="widefat striped" style="max-width:1000px"><thead><tr><th>Last seen</th><th>Request</th><th>Error</th><th>Waited</th><th>Times</th></tr></thead><tbody>';
+		foreach ( $fails as $f ) {
+			echo '<tr><td>' . esc_html( wp_date( 'j M, H:i:s', $f['last'] ) ) . '</td><td><code>' . esc_html( $f['what'] ) . '</code></td><td>' . esc_html( $f['error'] ) . '</td><td>' . esc_html( number_format( $f['secs'], 1 ) ) . 's</td><td>' . (int) $f['n'] . '</td></tr>';
+		}
+		echo '</tbody></table>';
+	}
 	echo '<h2>Mapped products</h2><ul>';
 	foreach ( caw_fox_mapped_downloads() as $id ) {
 		$at    = (int) get_post_meta( $id, '_caw_fox_synced', true );
