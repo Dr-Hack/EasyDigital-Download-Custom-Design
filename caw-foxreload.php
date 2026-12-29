@@ -1313,6 +1313,12 @@ function caw_fox_receipt_box( $order_id ) {
 						if (phone.matches) body.querySelectorAll('details[data-caw-collapse]').forEach(function (d) { d.open = false; });
 						body.querySelectorAll('.caw-fox-vcard').forEach(cardPanel);
 					}
+					// Card delivered while the page was open: add the closing sections and their menu links.
+					var terms = document.querySelector('.caw-rcpt-terms');
+					if (terms && j.data.terms && !terms.children.length) {
+						terms.innerHTML = j.data.terms;
+						document.querySelectorAll('.caw-rcpt-nav a[hidden]').forEach(function (a) { a.hidden = false; });
+					}
 					if (j.data.pending && ++polls < 40) setTimeout(load, 8000);
 				})
 				.catch(function () {
@@ -1519,11 +1525,17 @@ function caw_fox_receipt_open( $order ) {
 	}
 	$details = $files ? __( 'Downloads & order details', 'mayosis' ) : __( 'Order details', 'mayosis' );
 	$nav[]   = array( 'order', $details, '#caw-sec-order' );
+	$no_terms = false;
+	if ( isset( $kinds['card'] ) ) {
+		$nav[]    = array( 'uses', __( 'Where it works', 'mayosis' ), '.caw-fox-uses' );
+		$nav[]    = array( 'fees', __( 'Card fees', 'mayosis' ), '.caw-fox-fees' );
+		$no_terms = '' === caw_fox_order_terms_html( $order->id ); // card not delivered yet: the box script shows the links later
+	}
 
 	echo '<div class="caw-rcpt" id="caw-rcpt"><nav class="caw-rcpt-nav" aria-label="' . esc_attr__( 'On this page', 'mayosis' ) . '">';
 	echo '<p class="caw-rcpt-nav-title">' . esc_html( sprintf( __( 'Order #%s', 'mayosis' ), $order->get_number() ) ) . '</p>';
 	foreach ( $nav as $i => $link ) {
-		echo '<a href="#caw-rcpt"' . ( 0 === $i ? ' class="is-active"' : '' ) . ' data-sec="' . esc_attr( $link[0] ) . '" data-target="' . esc_attr( $link[2] ) . '">' . esc_html( $link[1] ) . '</a>';
+		echo '<a href="#caw-rcpt"' . ( 0 === $i ? ' class="is-active"' : '' ) . ( $no_terms && in_array( $link[0], array( 'uses', 'fees' ), true ) ? ' hidden' : '' ) . ' data-sec="' . esc_attr( $link[0] ) . '" data-target="' . esc_attr( $link[2] ) . '">' . esc_html( $link[1] ) . '</a>';
 	}
 	echo '</nav><div class="caw-rcpt-main">';
 	caw_fox_receipt_box( $order->id );
@@ -1534,13 +1546,13 @@ function caw_fox_receipt_open( $order ) {
 }
 add_action( 'edd_order_receipt_before_table', 'caw_fox_receipt_open' );
 
-add_action( 'edd_order_receipt_after_table', function () {
+add_action( 'edd_order_receipt_after_table', function ( $order ) {
 	if ( empty( $GLOBALS['caw_rcpt_open'] ) ) {
 		return;
 	}
 	$GLOBALS['caw_rcpt_open'] = false;
 	?>
-	</details></div></div>
+	</details><div class="caw-rcpt-terms"><?php echo caw_fox_order_terms_html( $order->id ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped where built ?></div></div></div>
 	<script>
 	(function () {
 		var root = document.getElementById('caw-rcpt');
@@ -1605,6 +1617,7 @@ add_action( 'wp_ajax_caw_fox_codes', function () {
 		caw_fox_fulfil( $order->id );
 		$out = caw_fox_items_html( $order );
 	}
+	$out['terms'] = caw_fox_order_terms_html( $order->id );
 	wp_send_json_success( $out );
 } );
 
@@ -1801,7 +1814,7 @@ function caw_fox_terms_html( $item ) {
 	if ( ! $t ) {
 		return '';
 	}
-	$html = '<details class="caw-fox-bill caw-fox-uses" open data-caw-collapse><summary>' . esc_html__( 'Where you can use this card', 'mayosis' ) . '</summary><div class="caw-fox-bill-body">'
+	$html = '<details class="caw-fox-bill caw-rcpt-sec caw-fox-uses"><summary>' . esc_html__( 'Where you can use this card', 'mayosis' ) . '</summary><div class="caw-fox-bill-body">'
 		/* translators: %s: fee, e.g. $10.00 */
 		. '<p class="caw-fox-bill-note">' . esc_html( sprintf( __( 'The card is loaded for the plan you bought it for. You can also pay these services with it, without the %s fee charged for services not on this list.', 'mayosis' ), $t['off_list'] ) ) . '</p><ul>';
 	foreach ( $t['services'] as $s ) {
@@ -1809,13 +1822,24 @@ function caw_fox_terms_html( $item ) {
 	}
 	$html .= '</ul><p class="caw-fox-terms-warn">' . esc_html__( 'Never pay in Ukrainian hryvnia (UAH). One payment in UAH closes the card.', 'mayosis' ) . '</p></div></details>';
 
-	$html .= '<details class="caw-fox-bill caw-fox-fees" open data-caw-collapse><summary>' . esc_html__( 'Card fees', 'mayosis' ) . '</summary><div class="caw-fox-bill-body">'
+	$html .= '<details class="caw-fox-bill caw-rcpt-sec caw-fox-fees"><summary>' . esc_html__( 'Card fees', 'mayosis' ) . '</summary><div class="caw-fox-bill-body">'
 		. '<p class="caw-fox-bill-note">' . esc_html__( 'The card issuer takes these from your card balance when they apply.', 'mayosis' ) . '</p><dl>';
 	foreach ( $t['fees'] as $f ) {
 		$html .= '<div><dt>' . esc_html( $f[0] ) . '</dt><dd>' . esc_html( $f[1] ) . '</dd></div>';
 	}
 	/* translators: %s: monthly fee, e.g. $2.00 */
 	return $html . '</dl><p class="caw-fox-terms-warn">' . esc_html( sprintf( __( 'To keep the card, leave at least %s on it for the monthly fee. If the balance can\'t cover a fee, the issuer closes the card for good and any money left on it is lost.', 'mayosis' ), $t['monthly'] ) ) . '</p></div></details>';
+}
+
+/** Those two boxes for a whole order, once per issuer. Delivered cards only: before that the issuer isn't known. */
+function caw_fox_order_terms_html( $order_id ) {
+	$html = array();
+	foreach ( caw_fox_order_items( $order_id ) as $item ) {
+		if ( 'delivered' === caw_fox_meta( $item->id, '_caw_fox_status' ) && caw_fox_item_card( $item->id ) ) {
+			$html[] = caw_fox_terms_html( $item );
+		}
+	}
+	return implode( '', array_unique( $html ) );
 }
 
 function caw_fox_card_html( $item, $for_email ) {
@@ -1865,8 +1889,7 @@ function caw_fox_card_html( $item, $for_email ) {
 	}
 	$html .= '<h4 class="caw-fox-label caw-fox-sec-code">' . esc_html__( 'Bank verification code', 'mayosis' ) . '</h4><div class="caw-fox-3ds-body"><p class="caw-fox-wait"><span class="caw-fox-spinner" aria-hidden="true"></span>' . esc_html__( 'Loading…', 'mayosis' ) . '</p></div>';
 	$html .= '<div class="caw-fox-codebar"><span class="caw-fox-codestate">' . esc_html__( 'Checking for new codes every 5 seconds', 'mayosis' ) . '</span><button type="button" class="caw-fox-resume">' . esc_html__( 'Check for a new code', 'mayosis' ) . '</button></div>';
-	$html .= caw_fox_billing_html( $item ); // closed until asked for; not a menu target
-	$html .= caw_fox_terms_html( $item );
+	$html .= caw_fox_billing_html( $item ); // closed until asked for; not a menu target. Uses + fees sit at the end of the page: caw_fox_order_terms_html()
 	$html .= '<details class="caw-fox-ledger" open data-caw-collapse><summary>' . esc_html__( 'Balance and activity', 'mayosis' ) . '</summary><div class="caw-fox-ledger-body"><p class="caw-fox-wait">' . esc_html__( 'Loading…', 'mayosis' ) . '</p></div></details>';
 	return $html . '</div>';
 }

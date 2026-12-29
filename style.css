@@ -2525,6 +2525,7 @@ body.sp-night-mode-on .caw-rcpt {
     text-decoration: none;
     color: inherit;
 }
+.caw-rcpt-nav a[hidden] { display: none; }
 .caw-rcpt-nav a:hover { background: var(--caw-fox-line); }
 .caw-rcpt-nav a.is-active { background: #1e73be; color: #fff; font-weight: 600; }
 body.sp-night-mode-on .caw-rcpt-nav a.is-active { color: #fff !important; }
@@ -2561,7 +2562,7 @@ body.sp-night-mode-on .caw-rcpt-nav a.is-active { color: #fff !important; }
 .caw-fox-guide[open] > summary::after { transform: rotate(180deg); }
 .caw-rcpt-sec .edd-table { margin-bottom: 12px; }
 .caw-rcpt .caw-fox-receipt { margin-top: 0; }
-#caw-sec-card, #caw-sec-products, #caw-sec-order, .caw-fox-sec-code, .caw-fox-ledger, .caw-fox-guide { scroll-margin-top: 110px; }
+#caw-sec-card, #caw-sec-products, #caw-sec-order, .caw-fox-uses, .caw-fox-fees, .caw-fox-sec-code, .caw-fox-ledger, .caw-fox-guide { scroll-margin-top: 110px; }
 @media (prefers-reduced-motion: reduce) {
     .caw-rcpt-sec > summary::after, .caw-fox-ledger > summary::after, .caw-fox-guide > summary::after { transition: none; }
 }
